@@ -4,8 +4,6 @@
 # All rights reserved.
 #
 
-import math
-
 from irobot_edu_sdk.backend.bluetooth import Bluetooth
 from irobot_edu_sdk.robots import event, Root
 from irobot_edu_sdk.music import Note
@@ -15,22 +13,20 @@ robot = Root(Bluetooth())
 # --------------------------------------------------
 # Motion parameters
 # --------------------------------------------------
-radius_cm      = 30
-speed_cm_s     = 10
+radius_cm       = 30
+speed_cm_s      = 10
 direction_input = "cw"
-laps           = 0
+laps            = 0
 
-WHEEL_BASE_CM    = 12.0
-DT               = 0.05
-STOP_WAIT_SEC    = 2.0
+WHEEL_BASE_CM = 12.0
+DT            = 0.05
+STOP_WAIT_SEC = 2.0
 
-# Duration of one complete Winter→Spring→Summer→Fall color cycle (seconds).
-# cycles_per_lap = round(one_lap_time / SEASON_CYCLE_SEC)
-# e.g. radius=30, speed=10 → lap≈18.8 s → 2 cycles per lap
-#      radius=100, speed=10 → lap≈62.8 s → 6 cycles per lap
-SEASON_CYCLE_SEC = 10.0
+# Each season lasts this many seconds before fading into the next.
+# Full cycle (Winter → Spring → Summer → Fall → Winter) = 4 × SEASON_SEC
+SEASON_SEC = 20.0
 
-is_paused      = False
+is_paused       = False
 program_running = True
 
 # --------------------------------------------------
@@ -42,31 +38,31 @@ if direction_input not in ["cw", "ccw"]:
 if speed_cm_s <= 0:
     raise ValueError("Speed must be positive.")
 
-min_radius = WHEEL_BASE_CM / 2.0 + 0.5
-if radius_cm <= min_radius:
-    raise ValueError(
-        f"Radius too small. Use radius > {min_radius:.1f} cm for stable circular motion."
-    )
+if radius_cm <= WHEEL_BASE_CM / 2.0 + 0.5:
+    raise ValueError(f"Radius too small (min {WHEEL_BASE_CM / 2.0 + 0.5:.1f} cm).")
 
 # --------------------------------------------------
-# Season color palette (R, G, B)
+# Season colors (R, G, B)
 # --------------------------------------------------
 SEASON_COLORS = [
-    (40, 80, 160),   # Winter – deep icy blue
-    (60, 160, 80),   # Spring – fresh but slightly muted green
-    (200, 140, 40),  # Summer – warm golden sunlight
-    (160, 60, 20),   # Fall – earthy orange/brown
+    (180, 220, 255),  # Winter
+    (120, 255, 140),  # Spring
+    (255, 220,  80),  # Summer
+    (255, 120,  20),  # Fall
 ]
 SEASON_NAMES = ["Winter", "Spring", "Summer", "Fall"]
 
+FULL_CYCLE_SEC = SEASON_SEC * len(SEASON_COLORS)   # 80 s for one full cycle
 
-def get_season_color(progress: float):
-    """Return interpolated (R, G, B) for a lap progress value in [0.0, 1.0).
 
-    The four season colors are spaced evenly around the lap:
-      0.00 → Winter, 0.25 → Spring, 0.50 → Summer, 0.75 → Fall
-    The color transitions smoothly between adjacent seasons.
+def get_season_color(elapsed_sec: float):
+    """Return smoothly interpolated (R, G, B) based purely on elapsed seconds.
+
+    One season lasts SEASON_SEC seconds, then fades into the next.
+    The cycle repeats every FULL_CYCLE_SEC seconds (= 4 × SEASON_SEC = 80 s).
+    Radius, speed, and laps have no effect on the color timing.
     """
+    progress = (elapsed_sec % FULL_CYCLE_SEC) / FULL_CYCLE_SEC  # 0.0 → 1.0
     n = len(SEASON_COLORS)
     scaled = progress * n
     idx = int(scaled) % n
@@ -85,15 +81,10 @@ def get_season_color(progress: float):
 def get_wheel_speeds(radius, linear_speed, wheel_base, direction):
     v_inner = linear_speed * (radius - wheel_base / 2.0) / radius
     v_outer = linear_speed * (radius + wheel_base / 2.0) / radius
-
     if direction == "ccw":
         return v_inner, v_outer
     else:
         return v_outer, v_inner
-
-
-def estimate_circle_time(radius, linear_speed):
-    return (2 * math.pi * radius) / linear_speed
 
 
 async def stop_robot(robot):
@@ -132,44 +123,26 @@ async def play(robot):
         radius_cm, speed_cm_s, WHEEL_BASE_CM, direction_input
     )
 
-    angular_speed    = speed_cm_s / radius_cm          # rad/s  (ω = v / r)
-    angle_per_tick   = angular_speed * DT              # rad advanced every DT tick
-    one_lap_time     = estimate_circle_time(radius_cm, speed_cm_s)
-
-    # Number of complete season cycles per lap — scales with radius and speed.
-    # A longer/faster lap fits more cycles; a shorter/slower lap fits fewer.
-    cycles_per_lap   = max(1, round(one_lap_time / SEASON_CYCLE_SEC))
-
-    # Angle that spans exactly one complete season cycle
-    cycle_angle      = (2 * math.pi) / cycles_per_lap  # rad per color cycle
-
     print("===== Circle Motion Settings =====")
-    print(f"Radius: {radius_cm:.2f} cm")
-    print(f"Circle speed: {speed_cm_s:.2f} cm/s")
-    print(f"Direction: {direction_input}")
+    print(f"Radius: {radius_cm} cm  |  Speed: {speed_cm_s} cm/s  |  Direction: {direction_input}")
     print(f"Laps: {'infinite' if laps == 0 else laps}")
-    print(f"Estimated time for 1 lap: {one_lap_time:.2f} s")
-    if laps > 0:
-        print(f"Estimated total circle time: {one_lap_time * laps:.2f} s")
-    print(f"Season cycles per lap: {cycles_per_lap}  "
-          f"(one cycle = {math.degrees(cycle_angle):.1f}° of arc)")
+    print(f"Season timing: {SEASON_SEC:.0f} s per season  |  full cycle = {FULL_CYCLE_SEC:.0f} s")
     print("==================================")
 
     await robot.set_lights_on_rgb(128, 0, 255)
     await robot.play_note(Note.A5, 0.3)
 
     # --------------------------------------------------
-    # Phase 1: Straight approach from center to perimeter
+    # Phase 1: Move straight from center to perimeter
     # --------------------------------------------------
-    print(f"Phase 1: Moving forward {radius_cm:.0f} cm to perimeter...")
+    print(f"Phase 1: Moving forward {radius_cm} cm to perimeter...")
     await robot.move(radius_cm)
     print("Perimeter reached.")
 
     # --------------------------------------------------
-    # Phase 2: Turn 90° to face the tangent direction
-    # CW circle → turn right; CCW circle → turn left
+    # Phase 2: Turn 90° to face the circle tangent
     # --------------------------------------------------
-    print("Phase 2: Aligning to circle tangent...")
+    print("Phase 2: Aligning to tangent...")
     if direction_input == "cw":
         await robot.turn_right(90)
     else:
@@ -177,17 +150,15 @@ async def play(robot):
     print("Alignment complete.")
 
     # --------------------------------------------------
-    # Phase 3: Circular motion with season color gradient
+    # Phase 3: Circular motion — color changes every 20 s
     # --------------------------------------------------
-    season_r, season_g, season_b = get_season_color(0.0)
-    await robot.set_lights_on_rgb(season_r, season_g, season_b)
-    await robot.play_note(Note.A5, 0.3)
     print("Phase 3: Starting circular motion.")
-    print("  Season colors: Winter→Spring→Summer→Fall (one full cycle per lap)")
+    print(f"  Color: Winter(0s) → Spring({SEASON_SEC:.0f}s) → "
+          f"Summer({2*SEASON_SEC:.0f}s) → Fall({3*SEASON_SEC:.0f}s) → repeat")
 
-    completed_laps  = 0
-    angle_in_lap    = 0.0   # radians traversed in the current lap (0 → 2π)
-    last_season_idx = -1
+    completed_laps   = 0
+    elapsed_sec      = 0.0   # total seconds the robot has been moving (pauses excluded)
+    last_season_idx  = -1
 
     while program_running:
         if laps > 0 and completed_laps >= laps:
@@ -199,7 +170,7 @@ async def play(robot):
             await robot.play_note(Note.C5, 0.2)
 
             while is_paused:
-                print("Obstacle detected. Waiting 2 seconds before retrying...")
+                print("Obstacle detected. Waiting 2 s before retrying...")
                 await robot.wait(STOP_WAIT_SEC)
 
                 is_paused = False
@@ -210,36 +181,29 @@ async def play(robot):
                 if is_paused:
                     await stop_robot(robot)
 
-            # Restore the correct season color for the current arc position
-            color_progress = (angle_in_lap % cycle_angle) / cycle_angle
-            season_r, season_g, season_b = get_season_color(color_progress)
+            # Restore the season color for the current moment in time
+            season_r, season_g, season_b = get_season_color(elapsed_sec)
             await robot.set_lights_on_rgb(season_r, season_g, season_b)
             print("Resuming circle motion.")
 
         await robot.set_wheel_speeds(left_speed, right_speed)
         await robot.wait(DT)
+        elapsed_sec += DT
 
-        angle_in_lap += angle_per_tick
-
-        # color_progress: fraction through the current season cycle (0.0 → 1.0).
-        # Resets every cycle_angle radians, so it repeats cycles_per_lap times
-        # per lap regardless of radius or speed.
-        color_progress = (angle_in_lap % cycle_angle) / cycle_angle
-        season_r, season_g, season_b = get_season_color(color_progress)
+        # Update color — purely time-driven, nothing to do with radius or speed
+        season_r, season_g, season_b = get_season_color(elapsed_sec)
         await robot.set_lights_on_rgb(season_r, season_g, season_b)
 
-        # Announce when crossing into a new season within any cycle
-        current_season_idx = int(color_progress * 4) % 4
+        # Print when a new season begins
+        current_season_idx = int((elapsed_sec % FULL_CYCLE_SEC) / SEASON_SEC)
         if current_season_idx != last_season_idx:
-            cycle_num = int(angle_in_lap / cycle_angle) + 1
-            print(f"  Cycle {cycle_num}/{cycles_per_lap}  [{SEASON_NAMES[current_season_idx]}]  "
-                  f"{math.degrees(angle_in_lap):.0f}° into lap")
+            print(f"  [{SEASON_NAMES[current_season_idx]}]  t={elapsed_sec:.1f}s")
             last_season_idx = current_season_idx
 
-        if angle_in_lap >= 2 * math.pi:
+        # Lap counting
+        lap_time = (2 * 3.141592653589793 * radius_cm) / speed_cm_s
+        if elapsed_sec > 0 and (elapsed_sec % lap_time) < DT:
             completed_laps += 1
-            angle_in_lap -= 2 * math.pi   # carry over any overshoot
-            last_season_idx = -1
             print(f"Completed lap {completed_laps}" + (f" / {laps}" if laps > 0 else ""))
 
     await stop_robot(robot)
